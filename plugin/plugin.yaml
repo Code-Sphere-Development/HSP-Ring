@@ -1,0 +1,36 @@
+id: ring
+name: {de: Ring, en: Ring}
+version: 0.1.0
+protocol: 1
+executable: plugin-ring   # built by `make build` (go build .)
+config_schema: schema.json
+translations: i18n
+ui:
+  pages:   # admin-only; the core serves the script only to users who may see the page
+    - id: ring
+      title: {de: Ring, en: Ring}
+      icon: "mdi:doorbell-video"
+      element: ring-page
+      script: ui/ring-page.js
+      min: admin
+    - id: add   # opened inside the "Gerät hinzufügen" dialog, not listed next to the overview
+      title: {de: Ring-Geräte hinzufügen, en: Add Ring devices}
+      icon: "mdi:doorbell-video"
+      element: ring-add-page
+      script: ui/ring-page.js
+      min: admin
+  add_device:   # the entry in the central "Gerät hinzufügen" dialog
+    page: add
+    title: {de: Ring-Geräte hinzufügen (inoffiziell), en: Add Ring devices (unofficial)}
+    description: {de: Mit dem Ring-Konto anmelden (E-Mail, Passwort, Bestätigungscode) und Türklingeln, Kameras und Gongs aus dem Konto übernehmen – inoffizielle Schnittstelle, en: Sign in with your Ring account (email, password, verification code) and take over doorbells, cameras and chimes from it – unofficial interface}
+    icon: "mdi:doorbell-video"
+  actions:   # all admin-only: they sign in to accounts, list and change what is added
+    - {id: status, min: admin}
+    - {id: list, min: admin}
+    - {id: refresh, min: admin}
+    - {id: login, min: admin}   # password grant; the password is used once and not stored
+    - {id: login_code, min: admin}
+    - {id: account_devices, min: admin}
+    - {id: add, min: admin}
+    - {id: remove, min: admin}
+    - {id: remove_account, min: admin}
