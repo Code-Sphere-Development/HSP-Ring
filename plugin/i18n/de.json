@@ -67,5 +67,6 @@
   "ring.err.no_devices": "Es gibt nichts Neues hinzuzufügen.",
   "ring.err.storage_error": "Speichern ist fehlgeschlagen.",
   "ring.err.not_found": "Das gibt es nicht (mehr).",
-  "ring.err.not_configured": "Es ist noch kein Konto verbunden."
+  "ring.err.not_configured": "Es ist noch kein Konto verbunden.",
+  "ring.err.session_busy": "Eine andere Anfrage zu dieser Anmeldung läuft noch. Bitte kurz warten."
 }

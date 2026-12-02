@@ -67,5 +67,6 @@
   "ring.err.no_devices": "There is nothing new to add.",
   "ring.err.storage_error": "Saving failed.",
   "ring.err.not_found": "There is no such thing (any more).",
-  "ring.err.not_configured": "No account is connected yet."
+  "ring.err.not_configured": "No account is connected yet.",
+  "ring.err.session_busy": "Another request for this sign-in is still running. Please wait a moment."
 }

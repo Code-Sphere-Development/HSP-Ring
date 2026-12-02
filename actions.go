@@ -34,7 +34,8 @@ type loginSession struct {
 	ses      *session
 	devices  []ringDevice
 	expires  time.Time
-	tries    int
+	tries    int  // code attempts reserved so far (guarded by handler.mu)
+	busy     bool // a request for this session is running (guarded by handler.mu)
 }
 
 // Action serves the admin actions of plugin.yaml. No result contains a
@@ -164,14 +165,24 @@ func (h *handler) actionLoginCode(ctx context.Context, payload json.RawMessage) 
 	if !codeRe.MatchString(code) {
 		return nil, pluginsdk.Errorf("invalid_code", "the verification code has digits only")
 	}
+	// Reserve the attempt atomically before Ring is asked: a concurrent
+	// request for the same session is rejected, and the cap cannot be
+	// bypassed by parallel calls.
 	h.mu.Lock()
 	ls := h.login[p.Session]
-	if ls != nil && time.Now().After(ls.expires) {
+	if ls != nil && ls.password == "" {
+		ls = nil // already signed in: nothing to confirm (the session stays for "add")
+	} else if ls != nil && (time.Now().After(ls.expires) || ls.tries >= maxCodeTries) {
 		delete(h.login, p.Session)
 		ls = nil
 	}
-	if ls != nil && ls.password == "" {
-		ls = nil // already signed in
+	if ls != nil && ls.busy {
+		h.mu.Unlock()
+		return nil, pluginsdk.Errorf("session_busy", "another request for this sign-in is running")
+	}
+	if ls != nil {
+		ls.busy = true
+		ls.tries++
 	}
 	h.mu.Unlock()
 	if ls == nil {
@@ -198,37 +209,46 @@ func (h *handler) signIn(ctx context.Context, ls *loginSession, code string, id 
 			h.pruneLoginLocked(time.Now())
 			h.login[sid] = ls
 			h.mu.Unlock()
+		} else {
+			h.mu.Lock()
+			ls.busy = false
+			h.mu.Unlock()
 		}
 		return json.Marshal(map[string]any{"status": "2fa_required", "session": sid, "method": te.State, "phone": te.Phone})
 	}
 	if err != nil {
 		h.mu.Lock()
-		if errors.Is(err, errCodeInvalid) && sid != "" {
-			ls.tries++
-			if ls.tries >= maxCodeTries {
+		if sid != "" {
+			ls.busy = false
+			if !errors.Is(err, errCodeInvalid) || ls.tries >= maxCodeTries {
 				delete(h.login, sid)
 			}
-		} else if sid != "" {
+		}
+		h.mu.Unlock()
+		return nil, apiError(err)
+	}
+	ses := newSession(ls.api, ts, nil)
+	list, err := fetchDevicesOf(ctx, ses)
+	h.mu.Lock()
+	ls.password = "" // not needed any more; never stored
+	if sid != "" {
+		ls.busy = false
+	}
+	if err != nil {
+		if sid != "" {
 			delete(h.login, sid)
 		}
 		h.mu.Unlock()
 		return nil, apiError(err)
 	}
-	ls.password = "" // not needed any more; never stored
-	ls.ses = newSession(ls.api, ts, nil)
-	list, err := fetchDevicesOf(ctx, ls.ses)
-	if err != nil {
-		return nil, apiError(err)
-	}
-	ls.devices = list
+	ls.ses, ls.devices = ses, list
 	ls.expires = time.Now().Add(sessionTTL)
 	if sid == "" {
 		sid = randomID()
-		h.mu.Lock()
 		h.pruneLoginLocked(time.Now())
 		h.login[sid] = ls
-		h.mu.Unlock()
 	}
+	h.mu.Unlock()
 	known := h.knownIn(accountID(ls.email))
 	return json.Marshal(map[string]any{"status": "ok", "session": sid, "account": accountID(ls.email), "email": ls.email, "devices": items(list, known)})
 }
@@ -289,20 +309,35 @@ func (h *handler) actionAdd(ctx context.Context, payload json.RawMessage) (json.
 		entry   accountEntry
 		listing []ringDevice
 		fresh   *loginSession
+		done    bool
 	)
 	if p.Session != "" {
+		// Take the session: a concurrent add for it finds nothing. It is put
+		// back if adding fails, so the user need not sign in again.
 		h.mu.Lock()
 		fresh = h.login[p.Session]
-		if fresh != nil && (time.Now().After(fresh.expires) || fresh.ses == nil) {
-			delete(h.login, p.Session)
+		if fresh != nil && (time.Now().After(fresh.expires) || fresh.ses == nil || fresh.busy) {
+			if time.Now().After(fresh.expires) {
+				delete(h.login, p.Session)
+			}
 			fresh = nil
+		}
+		if fresh != nil {
+			delete(h.login, p.Session)
+			listing = fresh.devices
+			entry = accountEntry{ID: accountID(fresh.email), Email: fresh.email, Hardware: fresh.hardware, Refresh: fresh.ses.refreshToken()}
 		}
 		h.mu.Unlock()
 		if fresh == nil {
 			return nil, pluginsdk.Errorf("session_expired", "the sign-in has expired: sign in again")
 		}
-		listing = fresh.devices
-		entry = accountEntry{ID: accountID(fresh.email), Email: fresh.email, Hardware: fresh.hardware, Refresh: fresh.ses.refreshToken()}
+		defer func() {
+			if !done {
+				h.mu.Lock()
+				h.login[p.Session] = fresh
+				h.mu.Unlock()
+			}
+		}()
 	} else {
 		h.mu.Lock()
 		r := h.runners[p.Account]
@@ -344,9 +379,7 @@ func (h *handler) actionAdd(ctx context.Context, payload json.RawMessage) (json.
 	}
 	h.mu.Lock()
 	h.startRunnerLocked(entry) // a new runner: it starts from the newest refresh token
-	if fresh != nil {
-		delete(h.login, p.Session)
-	}
+	done = true
 	h.mu.Unlock()
 	return json.Marshal(map[string]any{"account": entry.ID, "added": added})
 }

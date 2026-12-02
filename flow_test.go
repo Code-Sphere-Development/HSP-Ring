@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -309,5 +310,51 @@ func TestTwoAccounts(t *testing.T) {
 	list, _ := e.act(t, "list", nil)
 	if len(list["accounts"].([]any)) != 2 || len(list["devices"].([]any)) != 4 {
 		t.Fatalf("list: %v", list)
+	}
+}
+
+// Parallel wrong codes cannot exceed the attempt cap: the attempt is
+// reserved under the lock before Ring is asked.
+func TestParallelWrongCodesRespectTheCap(t *testing.T) {
+	e := newEnv(t)
+	res, err := e.act(t, "login", map[string]string{"email": testEmail, "password": testPassword})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := res["session"].(string)
+	base := e.f.grants
+	var wg sync.WaitGroup
+	for i := 0; i < 60; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b, _ := json.Marshal(map[string]string{"session": sid, "code": "000000"})
+			_, _ = e.h.Action(e.ctx, "login_code", b)
+		}()
+	}
+	wg.Wait()
+	e.f.mu.Lock()
+	reached := e.f.grants - base
+	e.f.mu.Unlock()
+	if reached > maxCodeTries {
+		t.Errorf("%d code attempts reached Ring, at most %d allowed", reached, maxCodeTries)
+	}
+	// Even the right code no longer works once the cap is used up.
+	if reached == maxCodeTries {
+		if _, err := e.act(t, "login_code", map[string]string{"session": sid, "code": testCode}); errCode(err) != "session_expired" {
+			t.Errorf("after the cap: %v", err)
+		}
+	}
+}
+
+func TestBusySessionIsRejected(t *testing.T) {
+	e := newEnv(t)
+	res, _ := e.act(t, "login", map[string]string{"email": testEmail, "password": testPassword})
+	sid := res["session"].(string)
+	e.h.mu.Lock()
+	e.h.login[sid].busy = true
+	e.h.mu.Unlock()
+	if _, err := e.act(t, "login_code", map[string]string{"session": sid, "code": testCode}); errCode(err) != "session_busy" {
+		t.Errorf("busy session: %v", err)
 	}
 }
