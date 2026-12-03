@@ -1,6 +1,6 @@
 # HSP-Ring
 
-Ring-Plugin für HomeSphere (**inoffiziell**). Es bindet Ring-Türklingeln, -Kameras und -Gongs über die Cloud-Schnittstelle an, die auch die
+Ring-Plugin für HomeSphere (**inoffiziell**). Es bindet Ring-Türklingeln, -Kameras, -Gongs und die Ring Intercom über die Cloud-Schnittstelle an, die auch die
 Ring-App nutzt. Plugin-ID: `ring`.
 
 > **Inoffiziell:** Ring bietet keine unterstützte Schnittstelle für Dritte. Das Plugin ist eine eigene Implementierung nach dem
@@ -22,9 +22,36 @@ Je Gerät aus dem Konto legt das Plugin ein HomeSphere-Gerät an:
 | **Licht** | Schalter | Kameras mit Flutlicht/Spotlight |
 | **Sirene** | Schalter (30 s) | Kameras mit Sirene |
 | **Klingelton abspielen** | Taste | Gongs |
+| **Tür öffnen** | Taste (`press`) | Intercom |
+| **Es hat geklingelt** | Ereignis (`press`), als Automations-Auslöser nutzbar | Intercom |
+| **Letztes Klingeln** | Sensor (Zeitstempel) | Intercom |
+| **Firmware** | Sensor, Diagnose (standardmäßig deaktiviert) | Intercom |
 
 Die Namen folgen der Systemsprache (de/en). Ereignisse kommen durch Abfrage der aktiven „Dings“ (alle 5 s, einstellbar 3–60 s);
 Gerätezustand, Akku und Online-Status alle 60 s (30–3600 s), das WLAN-Signal alle 5 Minuten.
+
+## Ring Intercom
+
+Die Ring Intercom (Nachrüstgerät für Haus-Gegensprechanlagen, Typ `intercom_handset_audio`/`intercom_handset_video`, in der Geräteliste
+unter „other“) wird mit den anderen Geräten über „Gerät hinzufügen“ übernommen.
+
+- **Tür öffnen** ist eine **Taste**, kein Schloss: Der Türöffner ist ein kurzer Impuls ohne Zustand. Ein Schloss müsste „verriegelt/entriegelt“
+  anzeigen und ein automatisches Wiederverriegeln kennen, was die Cloud nicht liefert; eine Taste sagt ehrlich, dass nur ein Impuls gesendet
+  wird. Der Befehl ist eine Geräte-RPC (`PUT https://api.ring.com/commands/v1/devices/<id>/device_rpc`, JSON-RPC-Methode `unlock_door`,
+  Tür 0, Benutzer 0) und wird bei bekannt offline stehendem Gerät nicht gesendet. In Automationen und Dashboards sollte die Taste nur mit
+  Bestätigung bzw. bewusst vergebenen Rechten benutzt werden.
+- **Klingeln:** Die offizielle App bekommt Intercom-Klingeln per Push (Firebase Cloud Messaging), den das Plugin nicht implementiert. Ersatz:
+  alle `event_seconds` (Standard 5 s) liest das Plugin den **Ereignisverlauf** des Geräts (`GET …/doorbots/<id>/history`, Art `ding`) und
+  zusätzlich `dings/active`; beide teilen sich eine Entdoppelung über die Ereignis-ID. Der erste Abruf nach dem Start (und Einträge, die
+  älter als 10 Minuten sind) lösen kein Ereignis aus; sie setzen nur „Letztes Klingeln“. Zusätzlich meldet das Plugin das Konto einmalig für
+  die Klingel-Ereignisse des Geräts an (`POST …/doorbots/<id>/subscribe`), falls es dort nicht schon angemeldet ist – wie die Referenz.
+- **Batterie/Online/Firmware** kommen aus der Geräteliste (`battery_life`, `alerts.connection`, `firmware_version`). Die Intercom hängt meist an
+  der Anlage; ohne `battery_life` gibt es keinen Batteriesensor. Lautstärken sind nicht abgebildet.
+
+**Nichts davon ist gegen eine echte Intercom geprüft.** Angenommen nach `ring-client-api` (MIT, `ring-intercom.ts`): Gerätetyp, RPC-Pfad und
+-Body, Subscribe-Aufruf. Reine Annahme (nicht aus der Referenz): dass der Verlaufs-Endpunkt `doorbots/<id>/history` für Intercoms Klingeln
+(`kind: ding`, `created_at`) liefert und dass `dings/active` sie ebenfalls enthalten kann. Fehlen die Einträge, kommt kein Klingel-Ereignis; Tür
+öffnen funktioniert davon unabhängig.
 
 ## Geräte hinzufügen
 
@@ -52,7 +79,7 @@ Konto mit allen Geräten) wieder heraus.
 ## Geprüft und angenommen
 
 **Getestet** (nur gegen lokale Fakes, nie gegen Ring): Anmeldung mit und ohne Bestätigungscode, falsches Passwort/Code, Ratenbegrenzung,
-Token-Erneuerung samt Rotation und Speicherung, Gerätezuordnung, Ereignisse, Befehle, Snapshot, Ausfall/Wiederkehr (je Zustandswechsel
+Token-Erneuerung samt Rotation und Speicherung, Gerätezuordnung, Ereignisse, Befehle, Snapshot, Intercom (Zuordnung, Entriegelungs-RPC samt Fehlerzweigen, Klingel-Entdoppelung aus Verlauf und `dings/active`, Batterie, Offline), Ausfall/Wiederkehr (je Zustandswechsel
 eine Warnung), Hinzufügen/Entfernen/Neustart, Sandbox-Regeln der Seiten, Übersetzungen.
 
 **Nicht gegen echte Ring-Geräte oder die echte Cloud geprüft.** Aus dem Gedächtnis des beschriebenen Verhaltens angenommen: die
@@ -65,7 +92,7 @@ sich als fehlende Fähigkeiten oder Fehler „Ring nicht erreichbar“.
 - **Kein Live-Video.** Ring liefert Video über WebRTC mit eigener Signalisierung; das lässt sich nicht einfach an die Stream-Schnittstelle
   des Kerns anbinden. Es gibt Standbilder (Snapshot); auf Akku-Geräten und ohne Ring-Abo können sie fehlen oder alt sein.
 - **Alarmanlage (Ring Alarm, Basisstation)** ist nicht unterstützt (braucht eine WebSocket-Verbindung).
-- Ereignisse haben bis zu das Abfrageintervall Verzögerung; sehr kurze Bewegungen zwischen zwei Abfragen können fehlen.
+- Intercom-Klingeln kommen nur über die Verlaufsabfrage (kein Push); sie haben bis zu das Abfrageintervall Verzögerung. Ereignisse haben bis zu das Abfrageintervall Verzögerung; sehr kurze Bewegungen zwischen zwei Abfragen können fehlen.
 - Neue Geräte im Konto werden nicht selbst übernommen, sondern über „Gerät hinzufügen“.
 
 ## Docker
