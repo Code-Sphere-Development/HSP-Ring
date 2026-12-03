@@ -21,6 +21,7 @@ func normalizeLocale(locale string) string {
 var textDE = map[string]string{
 	"online": "Online", "battery": "Batterie", "wifi": "WLAN-Signal", "ding": "Klingeln", "motion": "Bewegung",
 	"camera": "Kamera", "light": "Licht", "siren": "Sirene", "play": "Klingelton abspielen",
+	"unlock": "Tür öffnen", "ding_intercom": "Es hat geklingelt", "last_ding": "Letztes Klingeln", "firmware": "Firmware",
 	"reason_auth": "Ring-Anmeldung abgelaufen: Konto neu verbinden", "reason_cloud": "Ring nicht erreichbar",
 	"reason_gone": "Nicht mehr im Ring-Konto",
 }
@@ -28,6 +29,7 @@ var textDE = map[string]string{
 var textEN = map[string]string{
 	"online": "Online", "battery": "Battery", "wifi": "Wi-Fi signal", "ding": "Doorbell press", "motion": "Motion",
 	"camera": "Camera", "light": "Light", "siren": "Siren", "play": "Play chime",
+	"unlock": "Open door", "ding_intercom": "Someone rang", "last_ding": "Last ring", "firmware": "Firmware",
 	"reason_auth": "Ring sign-in expired: reconnect the account", "reason_cloud": "Ring is unreachable",
 	"reason_gone": "No longer in the Ring account",
 }

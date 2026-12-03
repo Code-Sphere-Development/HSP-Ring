@@ -44,6 +44,12 @@ type fakeRing struct {
 	snapshot   []byte
 	grants     int
 	refreshes  int
+
+	history     map[int64][]any // doorbots/<id>/history
+	rpcStatus   int             // status for device_rpc (0: normal)
+	rpcBodies   []map[string]any
+	rpcAuth     []string
+	rpcFailOnce int // answer the next n device_rpc calls with 401 although the token is valid
 }
 
 func newFakeRing(t *testing.T) *fakeRing {
@@ -54,7 +60,12 @@ func newFakeRing(t *testing.T) *fakeRing {
 				"firmware_version": "1.2.3", "alerts": map[string]any{"connection": "online"}}},
 			"stickup_cams": []any{map[string]any{"id": 222, "description": "Garage", "kind": "hp_cam_v1", "battery_life": nil, "led_status": "off",
 				"siren_status": map[string]any{"seconds_remaining": 0}, "alerts": map[string]any{"connection": "online"}}},
-			"chimes":              []any{map[string]any{"id": 333, "description": "Flur", "kind": "chime_pro", "alerts": map[string]any{"connection": "online"}}},
+			"chimes": []any{map[string]any{"id": 333, "description": "Flur", "kind": "chime_pro", "alerts": map[string]any{"connection": "online"}}},
+			"other": []any{
+				map[string]any{"id": 555, "description": "Zugang", "kind": "intercom_handset_audio", "device_id": "112233445566", "battery_life": 64,
+					"firmware_version": "2.0.9", "subscribed": false, "alerts": map[string]any{"connection": "online"}},
+				map[string]any{"id": 556, "description": "NAS Cam", "kind": "onvif_camera"},
+			},
 			"base_stations":       []any{map[string]any{"id": 444, "description": "Alarm"}},
 			"authorized_doorbots": []any{},
 		}}
@@ -116,6 +127,22 @@ func (f *fakeRing) serve(w http.ResponseWriter, r *http.Request) {
 		f.reply(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/commands/v1/devices/") && strings.HasSuffix(r.URL.Path, "/device_rpc") {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		f.rpcBodies = append(f.rpcBodies, b)
+		f.rpcAuth = append(f.rpcAuth, r.Header.Get("Authorization"))
+		if r.Method != http.MethodPut {
+			f.reply(w, 405, map[string]any{})
+			return
+		}
+		if f.rpcStatus != 0 {
+			f.reply(w, f.rpcStatus, map[string]any{"error": "x"})
+			return
+		}
+		f.reply(w, 200, map[string]any{"result": map[string]any{}})
+		return
+	}
 	if r.URL.Query().Get("api_version") != apiVersion {
 		f.t.Errorf("%s: api_version missing", r.URL.Path)
 	}
@@ -127,6 +154,14 @@ func (f *fakeRing) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.reply(w, 200, f.devices)
+	case strings.HasSuffix(p, "/history"):
+		var id int64
+		_, _ = fmt.Sscanf(strings.TrimPrefix(p, "/doorbots/"), "%d", &id)
+		h := f.history[id]
+		if h == nil {
+			h = []any{}
+		}
+		f.reply(w, 200, h)
 	case p == "/dings/active":
 		f.reply(w, 200, f.dings)
 	case strings.HasSuffix(p, "/health"):

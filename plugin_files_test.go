@@ -102,7 +102,7 @@ func TestManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := string(b)
-	for _, want := range []string{"id: ring\n", "name: {de: Ring, en: Ring}", "version: 0.1.1\n", "protocol: 1\n", "executable: plugin-ring",
+	for _, want := range []string{"id: ring\n", "name: {de: Ring, en: Ring}", "version: 0.2.0\n", "protocol: 1\n", "executable: plugin-ring",
 		"config_schema: schema.json", "translations: i18n", "element: ring-page", "element: ring-add-page", "script: ui/ring-page.js",
 		"add_device:", "page: add", "inoffiziell", "unofficial"} {
 		if !strings.Contains(m, want) {
@@ -146,7 +146,7 @@ func TestPageTextsAndErrorCodesAreTranslated(t *testing.T) {
 		case "ring.ui.state.":
 			suffixes = []string{"ok", "starting", "auth", "cloud"}
 		case "ring.add.class.":
-			suffixes = []string{"doorbell", "camera", "chime"}
+			suffixes = []string{"doorbell", "camera", "chime", "intercom"}
 		default:
 			t.Errorf("dynamic key %s has no known suffixes", m[1])
 		}

@@ -283,6 +283,18 @@ func (s *session) do(ctx context.Context, method, path string, body any, limit i
 	} else {
 		u += "?api_version=" + apiVersion
 	}
+	return s.doURL(ctx, method, u, body, limit, accept)
+}
+
+// command sends a JSON body to the commands API (path below /commands/v1),
+// which the apps use for device RPCs such as opening the door of an
+// intercom. The answer is not interpreted: only the status counts.
+func (s *session) command(ctx context.Context, method, path string, body any) error {
+	_, _, err := s.doURL(ctx, method, s.api.apiURL+"/commands/v1"+path, body, maxJSONBody, "application/json")
+	return err
+}
+
+func (s *session) doURL(ctx context.Context, method, u string, body any, limit int64, accept string) ([]byte, int, error) {
 	tok, err := s.bearer(ctx, false, "")
 	if err != nil {
 		return nil, 0, err

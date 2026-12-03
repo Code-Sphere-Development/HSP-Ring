@@ -1,6 +1,6 @@
 id: ring
 name: {de: Ring, en: Ring}
-version: 0.1.1
+version: 0.2.0
 protocol: 1
 executable: plugin-ring   # built by `make build` (go build .)
 config_schema: schema.json
@@ -22,7 +22,7 @@ ui:
   add_device:   # the entry in the central "Gerät hinzufügen" dialog
     page: add
     title: {de: Ring-Geräte hinzufügen (inoffiziell), en: Add Ring devices (unofficial)}
-    description: {de: Mit dem Ring-Konto anmelden (E-Mail, Passwort, Bestätigungscode) und Türklingeln, Kameras und Gongs aus dem Konto übernehmen – inoffizielle Schnittstelle, en: Sign in with your Ring account (email, password, verification code) and take over doorbells, cameras and chimes from it – unofficial interface}
+    description: {de: Mit dem Ring-Konto anmelden (E-Mail, Passwort, Bestätigungscode) und Türklingeln, Kameras, Gongs und Intercom aus dem Konto übernehmen – inoffizielle Schnittstelle, en: Sign in with your Ring account (email, password, verification code) and take over doorbells, cameras, chimes and intercoms from it – unofficial interface}
     icon: "mdi:doorbell-video"
   actions:   # all admin-only: they sign in to accounts, list and change what is added
     - {id: status, min: admin}

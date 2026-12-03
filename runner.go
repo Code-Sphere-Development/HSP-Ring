@@ -34,6 +34,9 @@ type devState struct {
 	wifi     *float64
 	healthAt time.Time
 	caps     []string // capability keys of the last report
+
+	subscribed bool // the ding subscription was requested (intercom)
+	histSeeded bool // the first history answer only marks existing events as seen (intercom)
 }
 
 // runner serves one Ring account: it polls the devices and the events and
@@ -59,12 +62,13 @@ type runner struct {
 	seen     map[string]bool
 	seenList []string
 	seq      int64
+	lastDing map[int64]time.Time // intercoms: time of the last ding
 }
 
 func newRunner(e accountEntry, ses *session, out sink, locale string, poll, events time.Duration) *runner {
 	r := &runner{id: e.ID, email: e.Email, ses: ses, out: out, locale: locale, pollEvery: poll, eventEvery: events,
 		settle: time.Second, snapWait: 2 * time.Second, wake: make(chan struct{}, 1),
-		names: map[int64]string{}, devs: map[int64]*devState{}, seen: map[string]bool{}, seq: time.Now().UnixMilli()}
+		names: map[int64]string{}, devs: map[int64]*devState{}, seen: map[string]bool{}, lastDing: map[int64]time.Time{}, seq: time.Now().UnixMilli()}
 	r.setDevices(e.Devices)
 	return r
 }
@@ -253,8 +257,27 @@ func (r *runner) round(ctx context.Context) {
 			ds.sig, ds.reported, ds.caps = sig, true, keys
 			r.mu.Unlock()
 		}
+		r.subscribe(ctx, d)
 		r.report(d)
 	}
+}
+
+// subscribe asks Ring once to send the ding events of an intercom to this
+// account, as the official apps do for devices that are not subscribed yet.
+// Errors are ignored: the history poll still finds the dings.
+func (r *runner) subscribe(ctx context.Context, d ringDevice) {
+	if d.Class != classIntercom || d.Subscribed == nil || *d.Subscribed {
+		return
+	}
+	r.mu.Lock()
+	ds := r.devs[d.ID]
+	if ds == nil || ds.subscribed {
+		r.mu.Unlock()
+		return
+	}
+	ds.subscribed = true
+	r.mu.Unlock()
+	_ = r.ses.call(ctx, "POST", "/doorbots/"+idStr(d.ID)+"/subscribe", nil, nil)
 }
 
 func (r *runner) state(d ringDevice, key string, v map[string]any) {
@@ -276,6 +299,19 @@ func (r *runner) report(d ringDevice) {
 	if d.WiFi != nil {
 		r.state(d, keyWiFi, map[string]any{"value": *d.WiFi})
 	}
+	if d.Class == classIntercom {
+		if d.Firmware != "" {
+			r.state(d, keyFirmware, map[string]any{"value": d.Firmware})
+		}
+		r.mu.Lock()
+		at := r.lastDing[d.ID]
+		r.mu.Unlock()
+		if at.IsZero() {
+			_ = r.out.StateWithReason(capExtID(d.ID, keyLastDing), pluginsdk.Unknown, "", nil)
+		} else {
+			r.state(d, keyLastDing, map[string]any{"value": at.UTC().Format(time.RFC3339)})
+		}
+	}
 	if d.Light != nil {
 		r.state(d, keyLight, map[string]any{"on": *d.Light})
 	}
@@ -283,7 +319,7 @@ func (r *runner) report(d ringDevice) {
 		r.state(d, keySiren, map[string]any{"on": *d.Siren})
 	}
 	if d.Online != nil && !*d.Online { // an offline device cannot be controlled or looked at
-		for _, k := range []string{keyLight, keySiren, keyCamera, keyPlay} {
+		for _, k := range []string{keyLight, keySiren, keyCamera, keyPlay, keyUnlock} {
 			if r.has(d.ID, k) {
 				_ = r.out.StateWithReason(capExtID(d.ID, k), pluginsdk.Unavailable, text(r.locale, "reason_cloud"), nil)
 			}
@@ -378,11 +414,117 @@ func (r *runner) eventRound(ctx context.Context) {
 		if !r.has(id, key) {
 			continue
 		}
-		r.mu.Lock()
-		r.seq++
-		seq := r.seq
+		r.fire(id, key, event, time.Now())
+	}
+	r.intercomRound(ctx)
+}
+
+// fire reports an event; a ding of an intercom also sets its last-ding time.
+func (r *runner) fire(id int64, key, event string, at time.Time) {
+	r.mu.Lock()
+	r.seq++
+	seq := r.seq
+	r.mu.Unlock()
+	_ = r.out.StateWithReason(capExtID(id, key), pluginsdk.Available, "", map[string]any{"event": event, "seq": seq})
+	if key == keyDing && r.has(id, keyLastDing) {
+		r.setLastDing(id, at)
+	}
+}
+
+func (r *runner) setLastDing(id int64, at time.Time) {
+	r.mu.Lock()
+	if !at.After(r.lastDing[id]) {
 		r.mu.Unlock()
-		_ = r.out.StateWithReason(capExtID(id, key), pluginsdk.Available, "", map[string]any{"event": event, "seq": seq})
+		return
+	}
+	r.lastDing[id] = at
+	r.mu.Unlock()
+	_ = r.out.StateWithReason(capExtID(id, keyLastDing), pluginsdk.Available, "", map[string]any{"value": at.UTC().Format(time.RFC3339)})
+}
+
+// historyEntry is one event of a device's history.
+type historyEntry struct {
+	ID        json.Number `json:"id"`
+	IDStr     string      `json:"id_str"`
+	Kind      string      `json:"kind"`
+	CreatedAt string      `json:"created_at"`
+}
+
+func (h historyEntry) key() string {
+	if h.IDStr != "" {
+		return h.IDStr
+	}
+	return h.ID.String()
+}
+
+// maxDingAge: a ding found in the history that is older is not reported as
+// an event (it happened before the plugin could have seen it).
+const maxDingAge = 10 * time.Minute
+
+// intercomRound polls the event history of every intercom. Whether Ring puts
+// intercom dings into dings/active is not known (the official clients get
+// them by push, which the plugin does not implement), so the history is the
+// reliable source. Entries share the seen set with dings/active, so one ding
+// seen on both paths is reported once. The first answer per device only marks
+// the existing entries and sets the last-ding time.
+func (r *runner) intercomRound(ctx context.Context) {
+	for _, id := range r.selected() {
+		if !r.has(id, keyDing) || !r.has(id, keyUnlock) {
+			continue
+		}
+		var list []historyEntry
+		if err := r.ses.call(ctx, "GET", "/doorbots/"+idStr(id)+"/history?limit=10", nil, &list); err != nil {
+			continue // the device round reports unreachability
+		}
+		r.mu.Lock()
+		ds := r.devs[id]
+		if ds == nil {
+			r.mu.Unlock()
+			continue
+		}
+		seeded := ds.histSeeded
+		ds.histSeeded = true
+		type found struct {
+			at time.Time
+		}
+		var fresh []found
+		var newest time.Time
+		for _, h := range list {
+			if h.Kind != "ding" {
+				continue
+			}
+			at, err := time.Parse(time.RFC3339, h.CreatedAt)
+			if err != nil {
+				at = time.Time{}
+			}
+			if at.After(newest) {
+				newest = at
+			}
+			k := h.key()
+			if k == "" || k == "0" || r.seen[k] {
+				continue
+			}
+			r.seen[k] = true
+			r.seenList = append(r.seenList, k)
+			if seeded && (at.IsZero() || time.Since(at) <= maxDingAge) {
+				fresh = append(fresh, found{at})
+			}
+		}
+		for len(r.seenList) > maxSeenDings {
+			delete(r.seen, r.seenList[0])
+			r.seenList = r.seenList[1:]
+		}
+		r.mu.Unlock()
+		if !seeded && !newest.IsZero() {
+			r.setLastDing(id, newest)
+		}
+		for _, f := range fresh {
+			at := f.at
+			if at.IsZero() {
+				at = time.Now()
+			}
+			r.fire(id, keyDing, pluginsdk.EventPress, at)
+		}
 	}
 }
 
@@ -435,6 +577,14 @@ func (r *runner) command(ctx context.Context, id int64, key, name string) error 
 			return err2
 		}
 		err = r.switchOn(ctx, d, key, on)
+	case keyUnlock:
+		if name != "press" {
+			return pluginsdk.Errorf("unsupported_command", "command %q is not supported", name)
+		}
+		if d.Online != nil && !*d.Online {
+			return pluginsdk.ErrUnavailable
+		}
+		err = r.ses.command(ctx, "PUT", "/devices/"+idStr(id)+"/device_rpc", unlockBody())
 	case keyPlay:
 		if name != "press" {
 			return pluginsdk.Errorf("unsupported_command", "command %q is not supported", name)
@@ -525,4 +675,17 @@ func (r *runner) snapshot(ctx context.Context, id int64) ([]byte, string, error)
 		return nil, "", pluginsdk.Errorf("snapshot_unavailable", "Ring did not return a picture")
 	}
 	return data, "image/jpeg", nil
+}
+
+// unlockBody is the JSON-RPC request that opens the door (ring-client-api's
+// RingIntercom.unlock): door 0, user 0.
+func unlockBody() map[string]any {
+	return map[string]any{
+		"command_name": "device_rpc",
+		"request": map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "unlock_door",
+			"params":  map[string]int{"door_id": 0, "user_id": 0},
+		},
+	}
 }

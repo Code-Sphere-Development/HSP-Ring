@@ -17,6 +17,7 @@ const (
 	classDoorbell = "doorbell"
 	classCamera   = "camera"
 	classChime    = "chime"
+	classIntercom = "intercom" // retrofit unit for apartment intercoms
 )
 
 // groups of the ring_devices answer the plugin understands. Alarm base
@@ -26,6 +27,13 @@ var groups = []struct{ name, class string }{
 	{"authorized_doorbots", classDoorbell}, // doorbells shared with the account
 	{"stickup_cams", classCamera},
 	{"chimes", classChime},
+	{"other", classIntercom}, // mixed group: only intercom_handset_* kinds are taken
+}
+
+// isIntercomKind reports whether a Ring kind of the "other" group is an
+// intercom handset (audio or video).
+func isIntercomKind(kind string) bool {
+	return kind == "intercom_handset_audio" || kind == "intercom_handset_video"
 }
 
 // ringDevice is one device of the account as far as the plugin uses it.
@@ -41,19 +49,23 @@ type ringDevice struct {
 	Light    *bool    // floodlight/spotlight: nil if the device has none
 	Siren    *bool    // siren: nil if the device has none
 	WiFi     *float64 // dBm, from the health endpoint
+	// Subscribed says whether the account already gets ding events of the
+	// device (intercom only; nil: Ring does not say).
+	Subscribed *bool
 }
 
 // rawDevice is the JSON of one entry of ring_devices.
 type rawDevice struct {
-	ID        json.Number     `json:"id"`
-	Name      string          `json:"description"`
-	Kind      string          `json:"kind"`
-	DeviceID  string          `json:"device_id"`
-	Firmware  string          `json:"firmware_version"`
-	Battery   json.RawMessage `json:"battery_life"`
-	LedStatus json.RawMessage `json:"led_status"`
-	SirenStat json.RawMessage `json:"siren_status"`
-	Alerts    struct {
+	ID         json.Number     `json:"id"`
+	Name       string          `json:"description"`
+	Kind       string          `json:"kind"`
+	DeviceID   string          `json:"device_id"`
+	Firmware   string          `json:"firmware_version"`
+	Subscribed *bool           `json:"subscribed"`
+	Battery    json.RawMessage `json:"battery_life"`
+	LedStatus  json.RawMessage `json:"led_status"`
+	SirenStat  json.RawMessage `json:"siren_status"`
+	Alerts     struct {
 		Connection string `json:"connection"`
 	} `json:"alerts"`
 }
@@ -111,9 +123,15 @@ func parseDevices(body map[string]json.RawMessage) []ringDevice {
 			if err != nil || id <= 0 || seen[id] {
 				continue
 			}
+			if class == classIntercom && !isIntercomKind(r.Kind) {
+				continue // other devices of the group (ONVIF cameras, garage openers …)
+			}
 			seen[id] = true
 			d := ringDevice{ID: id, Name: cleanText(r.Name, 64), Kind: cleanText(r.Kind, 40), Class: class,
 				Serial: cleanText(r.DeviceID, 40), Firmware: cleanText(r.Firmware, 40)}
+			if class == classIntercom {
+				d.Subscribed = r.Subscribed
+			}
 			if d.Name == "" {
 				d.Name = "Ring " + strconv.FormatInt(id, 10)
 			}
@@ -154,15 +172,18 @@ func parseDevices(body map[string]json.RawMessage) []ringDevice {
 
 // Capability keys.
 const (
-	keyOnline  = "online"
-	keyBattery = "battery"
-	keyWiFi    = "wifi"
-	keyDing    = "ding"
-	keyMotion  = "motion"
-	keyCamera  = "camera"
-	keyLight   = "light"
-	keySiren   = "siren"
-	keyPlay    = "play"
+	keyOnline   = "online"
+	keyBattery  = "battery"
+	keyWiFi     = "wifi"
+	keyDing     = "ding"
+	keyMotion   = "motion"
+	keyCamera   = "camera"
+	keyLight    = "light"
+	keySiren    = "siren"
+	keyPlay     = "play"
+	keyUnlock   = "unlock"
+	keyLastDing = "last_ding"
+	keyFirmware = "firmware"
 )
 
 func deviceExtID(id int64) string { return "ring-" + strconv.FormatInt(id, 10) }
@@ -185,6 +206,7 @@ var modelNames = map[string]string{
 	"lpd_v1": "Video Doorbell Pro", "lpd_v2": "Video Doorbell Pro", "lpd_v4": "Video Doorbell Pro 2",
 	"jbox_v1": "Video Doorbell Elite", "hp_cam_v1": "Floodlight Cam", "hp_cam_v2": "Spotlight Cam",
 	"stickup_cam": "Stick Up Cam", "stickup_cam_v3": "Stick Up Cam", "stickup_cam_elite": "Stick Up Cam", "stickup_cam_mini": "Indoor Cam",
+	"intercom_handset_audio": "Intercom", "intercom_handset_video": "Intercom Video",
 	"chime": "Chime", "chime_pro": "Chime Pro", "chime_pro_v2": "Chime Pro",
 }
 
@@ -229,6 +251,16 @@ func buildDevice(d ringDevice, locale string) pluginsdk.Device {
 		}
 	case classChime:
 		add(keyPlay, t("play"), pluginsdk.TypeButton, "", false, nil)
+	case classIntercom:
+		// A momentary door release has no state to show (a lock would need
+		// locked/unlocked and an auto-relock the plugin cannot know), so it is
+		// a button, which the core offers with a confirmation-friendly name.
+		add(keyUnlock, t("unlock"), pluginsdk.TypeButton, "", false, nil)
+		add(keyDing, t("ding_intercom"), pluginsdk.TypeEvent, "", false, map[string]any{"events": []string{pluginsdk.EventPress}})
+		add(keyLastDing, t("last_ding"), pluginsdk.TypeSensor, "timestamp", false, nil)
+		if d.Firmware != "" {
+			add(keyFirmware, t("firmware"), pluginsdk.TypeSensor, "", true, nil)
+		}
 	}
 	return dev
 }

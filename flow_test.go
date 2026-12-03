@@ -50,7 +50,7 @@ func TestAddFlowWithTwoFactor(t *testing.T) {
 		t.Fatalf("step 2: %v", res)
 	}
 	devs := res["devices"].([]any)
-	if len(devs) != 3 {
+	if len(devs) != 4 {
 		t.Fatalf("devices: %v", devs)
 	}
 	var names []string
@@ -60,7 +60,7 @@ func TestAddFlowWithTwoFactor(t *testing.T) {
 			t.Errorf("known before adding: %v", d)
 		}
 	}
-	if strings.Join(names, ",") != "Flur,Garage,Haustür" {
+	if strings.Join(names, ",") != "Flur,Garage,Haustür,Zugang" {
 		t.Errorf("order: %v", names)
 	}
 	raw, _ := json.Marshal(res)
@@ -125,7 +125,7 @@ func TestAddFlowWithTwoFactor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(add["added"].([]any)) != 2 {
+	if len(add["added"].([]any)) != 3 {
 		t.Errorf("added: %v", add)
 	}
 	if _, err := e.act(t, "add", map[string]any{"account": acct, "all": true}); errCode(err) != "no_devices" {
@@ -136,7 +136,7 @@ func TestAddFlowWithTwoFactor(t *testing.T) {
 	for _, d := range list["devices"].([]any) {
 		order = append(order, d.(map[string]any)["name"].(string))
 	}
-	if strings.Join(order, ",") != "Flur,Garage,Haustür" {
+	if strings.Join(order, ",") != "Flur,Garage,Haustür,Zugang" {
 		t.Errorf("list order: %v", order)
 	}
 }
@@ -251,7 +251,7 @@ func TestRemoveDeviceAndAccount(t *testing.T) {
 		t.Errorf("removed: %v", e.out.removed)
 	}
 	list, _ := e.act(t, "list", nil)
-	if len(list["devices"].([]any)) != 2 {
+	if len(list["devices"].([]any)) != 3 {
 		t.Errorf("list: %v", list)
 	}
 	// After a restart the removed device stays away.
@@ -263,6 +263,7 @@ func TestRemoveDeviceAndAccount(t *testing.T) {
 
 	// Removing the last devices drops the account (and its token).
 	_, _ = e.act(t, "remove", map[string]any{"account": acct, "id": 111})
+	_, _ = e.act(t, "remove", map[string]any{"account": acct, "id": 555})
 	res, err := e.act(t, "remove", map[string]any{"account": acct, "id": 333})
 	if err != nil || res["account_removed"] != true {
 		t.Fatalf("%v %v", res, err)
@@ -286,7 +287,7 @@ func TestRemoveAccountRemovesAllDevices(t *testing.T) {
 	if _, err := e.act(t, "remove_account", map[string]any{"account": acct}); err != nil {
 		t.Fatal(err)
 	}
-	if len(e.out.removed) != 3 {
+	if len(e.out.removed) != 4 {
 		t.Errorf("removed: %v", e.out.removed)
 	}
 	e.h.mu.Lock()
@@ -308,7 +309,7 @@ func TestTwoAccounts(t *testing.T) {
 	}
 	e.restart(t)
 	list, _ := e.act(t, "list", nil)
-	if len(list["accounts"].([]any)) != 2 || len(list["devices"].([]any)) != 4 {
+	if len(list["accounts"].([]any)) != 2 || len(list["devices"].([]any)) != 5 {
 		t.Fatalf("list: %v", list)
 	}
 }
