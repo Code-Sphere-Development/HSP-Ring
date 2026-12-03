@@ -255,7 +255,9 @@ func buildDevice(d ringDevice, locale string) pluginsdk.Device {
 		// A momentary door release has no state to show (a lock would need
 		// locked/unlocked and an auto-relock the plugin cannot know), so it is
 		// a button, which the core offers with a confirmation-friendly name.
-		add(keyUnlock, t("unlock"), pluginsdk.TypeButton, "", false, nil)
+		// security_relevant: the core asks for a confirmation before every
+		// press, as for locks (cores before v0.8.5 ignore the attribute).
+		add(keyUnlock, t("unlock"), pluginsdk.TypeButton, "", false, map[string]any{"security_relevant": true})
 		add(keyDing, t("ding_intercom"), pluginsdk.TypeEvent, "", false, map[string]any{"events": []string{pluginsdk.EventPress}})
 		add(keyLastDing, t("last_ding"), pluginsdk.TypeSensor, "timestamp", false, nil)
 		if d.Firmware != "" {

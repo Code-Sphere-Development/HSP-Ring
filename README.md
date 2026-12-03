@@ -38,7 +38,9 @@ unter „other“) wird mit den anderen Geräten über „Gerät hinzufügen“ 
 - **Tür öffnen** ist eine **Taste**, kein Schloss: Der Türöffner ist ein kurzer Impuls ohne Zustand. Ein Schloss müsste „verriegelt/entriegelt“
   anzeigen und ein automatisches Wiederverriegeln kennen, was die Cloud nicht liefert; eine Taste sagt ehrlich, dass nur ein Impuls gesendet
   wird. Der Befehl ist eine Geräte-RPC (`PUT https://api.ring.com/commands/v1/devices/<id>/device_rpc`, JSON-RPC-Methode `unlock_door`,
-  Tür 0, Benutzer 0) und wird bei bekannt offline stehendem Gerät nicht gesendet. In Automationen und Dashboards sollte die Taste nur mit
+  Tür 0, Benutzer 0) und wird bei bekannt offline stehendem Gerät nicht gesendet. Die Taste ist als **sicherheitsrelevant** markiert: Ab Kern v0.8.5
+  verlangt HomeSphere vor jedem Druck eine Bestätigung (wie bei Schlössern); in älteren Kernen dies unter Verwaltung → Geräte → Fähigkeit
+  von Hand einschalten (dort lässt sich zusätzlich eine PIN verlangen). In Automationen und Dashboards sollte die Taste nur mit
   Bestätigung bzw. bewusst vergebenen Rechten benutzt werden.
 - **Klingeln:** Die offizielle App bekommt Intercom-Klingeln per Push (Firebase Cloud Messaging), den das Plugin nicht implementiert. Ersatz:
   alle `event_seconds` (Standard 5 s) liest das Plugin den **Ereignisverlauf** des Geräts (`GET …/doorbots/<id>/history`, Art `ding`) und

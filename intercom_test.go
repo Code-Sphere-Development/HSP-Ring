@@ -62,6 +62,9 @@ func TestBuildIntercomDevice(t *testing.T) {
 			if c.Key == "firmware" && !c.Diagnostic {
 				t.Error("firmware is not diagnostic")
 			}
+			if c.Key == "unlock" && c.Attributes["security_relevant"] != true {
+				t.Error("door release is not marked security relevant")
+			}
 		}
 	}
 	de, en := buildDevice(d, "de"), buildDevice(d, "en")
