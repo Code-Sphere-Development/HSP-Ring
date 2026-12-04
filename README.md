@@ -109,3 +109,7 @@ In HomeSphere unter **Verwaltung → Erweiterungen → Plugins → Von GitHub in
 ## Entwicklung
 
 `make build`, `go test ./...`, `make check SMARTHOME=<pfad/zu/smarthome>`, `make package`.
+
+## Logo
+
+Das Logo (`plugin/ui/logo.svg`) stammt von [Simple Icons](https://simpleicons.org) (CC0). Die Marke gehört ihrem jeweiligen Inhaber; die Nutzung des Logos bedeutet keine Verbindung zum Inhaber.
