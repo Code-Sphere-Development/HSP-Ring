@@ -332,18 +332,19 @@ func buildDevice(d ringDevice, locale string) pluginsdk.Device {
 	}
 	// Every capability belongs to a group (the boxes of the device page); the
 	// group texts follow the system language.
-	add := func(key, name, typ, hint string, diag bool, group string, attrs map[string]any) {
+	add := func(key, name, typ, hint string, diag bool, group string, attrs map[string]any, opts ...func(*pluginsdk.Capability)) {
 		a := map[string]any{"group": t(group)}
 		for k, v := range attrs {
 			a[k] = v
 		}
-		dev.Capabilities = append(dev.Capabilities, pluginsdk.Capability{ExternalID: capExtID(d.ID, key), Key: key, Name: name, Type: typ,
-			DisplayHint: hint, Diagnostic: diag, Attributes: a})
+		c := pluginsdk.Capability{ExternalID: capExtID(d.ID, key), Key: key, Name: name, Type: typ,
+			DisplayHint: hint, Diagnostic: diag, Attributes: a}
+		for _, o := range opts {
+			o(&c)
+		}
+		dev.Capabilities = append(dev.Capabilities, c)
 	}
-	rare := map[string]any{"report_on_change": true}
-	number := func(max int) map[string]any {
-		return map[string]any{"min": 0, "max": max, "step": 1, "report_on_change": true}
-	}
+	confirms := func(c *pluginsdk.Capability) { c.ConfirmsState = true }
 	add(keyOnline, t("online"), pluginsdk.TypeBinarySensor, "connectivity", false, "group_status", nil)
 	if d.Battery != nil {
 		a := map[string]any{"unit": "%", "state_class": "measurement"}
@@ -383,8 +384,8 @@ func buildDevice(d ringDevice, locale string) pluginsdk.Device {
 		// Only what Ring reports: a missing field means no capability.
 		volume := func(key string, v *int, max int) {
 			if v != nil {
-				dev.Capabilities = append(dev.Capabilities, pluginsdk.Capability{ExternalID: capExtID(d.ID, key), Key: key, Name: t(key),
-					Type: pluginsdk.TypeNumber, ConfirmsState: true, Attributes: withGroup(number(max), t("group_settings"))})
+				add(key, t(key), pluginsdk.TypeNumber, "", false, "group_settings",
+					map[string]any{"min": 0, "max": max, "step": 1}, confirms)
 			}
 		}
 		volume(keyDoorbellVolume, d.DoorbellVolume, maxDoorbellVolume)
@@ -403,16 +404,10 @@ func buildDevice(d ringDevice, locale string) pluginsdk.Device {
 				map[string]any{"value_labels": labels, "report_on_change": true})
 		}
 		if d.ShowRecordings != nil {
-			add(keySubscription, t("subscription"), pluginsdk.TypeBinarySensor, "", true, "group_diag", rare)
+			add(keySubscription, t("subscription"), pluginsdk.TypeBinarySensor, "", true, "group_diag", nil)
 		}
 	}
 	return dev
-}
-
-// withGroup returns attrs with the group set.
-func withGroup(attrs map[string]any, group string) map[string]any {
-	attrs["group"] = group
-	return attrs
 }
 
 // eventMotion is the vendor event name of a motion detection.

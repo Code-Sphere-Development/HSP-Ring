@@ -30,7 +30,7 @@ Je Gerät aus dem Konto legt das Plugin ein HomeSphere-Gerät an:
 | **Mikrofon-Lautstärke** | Regler 0–11 (schreibbar) | Intercom, wenn Ring `settings.mic_volume` liefert |
 | **Sprach-Lautstärke** | Regler 0–11 (schreibbar) | Intercom, wenn Ring `settings.voice_volume` liefert |
 | **Öffnungsdauer** | Sensor (s), nur lesen | Intercom, aus `settings.intercom_settings.config` (`analog.unlock_duration`) |
-| **WLAN-Qualität** | Sensor (gut/mittel/schlecht), Diagnose (standardmäßig deaktiviert) | Intercom, aus dem Health-Endpunkt (`latest_signal_category`) |
+| **WLAN-Qualität** | Sensor (gut/mittel/schlecht), Diagnose (standardmäßig deaktiviert) | Intercom, aus dem Health-Endpunkt (`latest_signal_category` oder `wifi_signal_category`) |
 | **Ring-Abo** | Binärsensor, Diagnose (standardmäßig deaktiviert) | Intercom, aus `features.show_recordings` |
 
 Eine Fähigkeit entsteht nur, wenn Ring das Feld wirklich liefert; fehlt es, gibt es sie nicht. Alle Fähigkeiten tragen eine **Gruppe** für die
@@ -61,8 +61,8 @@ unter „other“) wird mit den anderen Geräten über „Gerät hinzufügen“ 
 - **Lautstärken** werden bei Ring geschrieben: die Klingel-Lautstärke als Formular-Parameter
   (`PUT …/clients_api/doorbots/<id>`, `doorbot[settings][doorbell_volume]=<0–8>`), Mikrofon- und Sprach-Lautstärke als JSON
   (`PATCH …/devices/v1/devices/<id>/settings`, `{"volume_settings":{"mic_volume":<0–11>}}`, ebenso `voice_volume`). Werte außerhalb des
-  Bereichs oder keine ganze Zahl lehnt das Plugin mit `invalid_args` ab, ohne Ring zu fragen. Nach dem Schreiben liest es das Gerät neu und
-  meldet den geschriebenen Wert; zeigt Ring kurz noch den alten, korrigiert die nächste Abfrage.
+  Bereichs oder keine ganze Zahl lehnt das Plugin mit `invalid_args` ab, ohne Ring zu fragen. Nach dem Schreiben meldet es den geschriebenen Wert
+  und liest das Gerät sofort neu: hat Ring den Wert ignoriert, steht gleich wieder der echte Wert da.
 - **Öffnungsdauer** liest das Plugin nur; Ring liefert die Konfiguration als JSON-Text, ein kaputter Text ergibt keine Fähigkeit.
 - **Tür wurde geöffnet** gibt es erst mit dem Push-Kanal (FCM), den das Plugin noch nicht hat; bis dahin meldet die Intercom nur Klingeln aus dem Verlauf.
 - **Kein Gegensprechen:** Audio zur Intercom (Sprechen und Hören) ist nicht möglich; auch `ring-client-api` kann für Intercoms kein Audio.

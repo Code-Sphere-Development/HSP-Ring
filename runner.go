@@ -175,12 +175,27 @@ func (r *runner) healthPath(d ringDevice) string {
 	return "/doorbots/" + strconv.FormatInt(d.ID, 10) + "/health"
 }
 
-// health reads the Wi-Fi signal; errors keep the last value.
+// stringOf returns a JSON string value; any other type yields "".
+func stringOf(raw json.RawMessage) string {
+	var v string
+	if json.Unmarshal(raw, &v) != nil {
+		return ""
+	}
+	return v
+}
+
+// health reads the Wi-Fi signal and category. Ring's field names are not
+// certain: python-ring-doorbell and ring-client-api use latest_signal_*, the
+// plugin used wifi_signal_strength before, so both are read (latest first).
+// Fields are read type-tolerant: an odd one must not spoil the others.
+// Errors keep the last value.
 func (r *runner) health(ctx context.Context, ds *devState) {
 	var h struct {
 		Health struct {
-			WiFi     *float64 `json:"wifi_signal_strength"`
-			Category string   `json:"latest_signal_category"` // as in python-ring-doorbell / ring-client-api
+			LatestStrength json.RawMessage `json:"latest_signal_strength"`
+			WiFiStrength   json.RawMessage `json:"wifi_signal_strength"`
+			LatestCategory json.RawMessage `json:"latest_signal_category"`
+			WiFiCategory   json.RawMessage `json:"wifi_signal_category"`
 		} `json:"device_health"`
 	}
 	r.mu.Lock()
@@ -189,12 +204,17 @@ func (r *runner) health(ctx context.Context, ds *devState) {
 	r.mu.Unlock()
 	if err := r.ses.call(ctx, "GET", path, nil, &h); err == nil {
 		r.mu.Lock()
-		if h.Health.WiFi != nil {
-			v := *h.Health.WiFi
-			ds.wifi = &v
+		for _, raw := range []json.RawMessage{h.Health.LatestStrength, h.Health.WiFiStrength} {
+			if v, ok := numberOf(raw); ok {
+				ds.wifi = &v
+				break
+			}
 		}
-		if c := strings.ToLower(cleanText(h.Health.Category, 20)); c != "" {
-			ds.wifiCat = &c
+		for _, raw := range []json.RawMessage{h.Health.LatestCategory, h.Health.WiFiCategory} {
+			if c := strings.ToLower(cleanText(stringOf(raw), 20)); c != "" {
+				ds.wifiCat = &c
+				break
+			}
 		}
 		r.mu.Unlock()
 	}
@@ -632,6 +652,11 @@ func (r *runner) command(ctx context.Context, id int64, key, name string, args m
 	if err != nil {
 		return commandError(err)
 	}
+	if written >= 0 {
+		// The core waits for the written value. The re-read below shows
+		// what Ring really holds: a value Ring ignored is corrected at once.
+		r.state(d, key, map[string]any{"value": written})
+	}
 	if r.settle > 0 {
 		select {
 		case <-time.After(r.settle):
@@ -639,12 +664,6 @@ func (r *runner) command(ctx context.Context, id int64, key, name string, args m
 		}
 	}
 	r.round(ctx)
-	if written >= 0 {
-		// Ring may still answer with the old value right after the write;
-		// the written value is what the core waits for. The next poll
-		// corrects it if Ring did not take it.
-		r.state(d, key, map[string]any{"value": written})
-	}
 	return nil
 }
 

@@ -50,7 +50,7 @@ func TestIntercomSettingsCapabilities(t *testing.T) {
 		if c.Type != pluginsdk.TypeNumber || !c.ConfirmsState || c.Diagnostic {
 			t.Errorf("%s: %+v", k, c)
 		}
-		if c.Attributes["min"] != 0 || c.Attributes["max"] != max || c.Attributes["step"] != 1 || c.Attributes["report_on_change"] != true {
+		if c.Attributes["min"] != 0 || c.Attributes["max"] != max || c.Attributes["step"] != 1 {
 			t.Errorf("%s attributes: %v", k, c.Attributes)
 		}
 		if c.Attributes["group"] != "Einstellungen" {
@@ -66,7 +66,7 @@ func TestIntercomSettingsCapabilities(t *testing.T) {
 		c.Attributes["report_on_change"] != true || c.Attributes["group"] != "Diagnose" {
 		t.Errorf("wifi_category: %+v", c)
 	}
-	if c := caps[keySubscription]; c.Type != pluginsdk.TypeBinarySensor || !c.Diagnostic || c.Attributes["report_on_change"] != true {
+	if c := caps[keySubscription]; c.Type != pluginsdk.TypeBinarySensor || !c.Diagnostic {
 		t.Errorf("subscription: %+v", c)
 	}
 	if caps[keyDoorbellVolume].Name != "Klingel-Lautstärke" || caps[keyUnlockDuration].Name != "Öffnungsdauer" || caps[keySubscription].Name != "Ring-Abo" {
@@ -225,10 +225,6 @@ func TestIntercomVolumeWrites(t *testing.T) {
 		if w.Method != tc.method || w.Path != tc.path || w.ContentType != tc.ct || w.Body != tc.body {
 			t.Errorf("%s: %+v", tc.cap, w)
 		}
-		// The new value is confirmed although the fake keeps answering with the old one.
-		if got := e.out.state(tc.cap).reported["value"]; got != tc.value {
-			t.Errorf("%s: state %v", tc.cap, got)
-		}
 	}
 	// The form decodes to the Ring parameter.
 	v, _ := url.ParseQuery(e.f.writes[0].Body)
@@ -351,5 +347,63 @@ func TestEveryCapabilityHasAGroup(t *testing.T) {
 	// Existing keys stay as they are.
 	if got := capKeys(buildDevice(devs[3], "de")); got[keyUnlock].Key == "" || got[keyLastDing].Key == "" || got[keyWiFi].Key == "" {
 		t.Error("an existing key changed")
+	}
+}
+
+func TestReportOnChangeOnlyOnPlainSensors(t *testing.T) {
+	e := startedFull(t)
+	dev, _ := e.out.deviceByID("ring-555")
+	for k, c := range capKeys(dev) {
+		_, has := c.Attributes["report_on_change"]
+		if has != (c.Type == pluginsdk.TypeSensor && (k == keyUnlockDuration || k == keyWiFiCategory)) {
+			t.Errorf("%s (%s): report_on_change %v", k, c.Type, has)
+		}
+	}
+}
+
+func TestVolumeWriteIsReadBackAndCorrected(t *testing.T) {
+	e := startedFull(t)
+	before := e.f.requests("GET /clients_api/ring_devices")
+	if err := e.h.Command(e.ctx, "555/mic_volume", "set_value", map[string]any{"value": 2.0}); err != nil {
+		t.Fatal(err)
+	}
+	if e.f.requests("GET /clients_api/ring_devices") != before+1 {
+		t.Error("no re-read after the write")
+	}
+	// Ring ignored the write (the fake still says 7): the re-read has the last word.
+	if got := e.out.state("555/mic_volume").reported["value"]; got != 7.0 {
+		t.Errorf("state %v, want the value Ring holds", got)
+	}
+}
+
+func TestHealthFieldVariants(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		dbm        float64
+		hasDBm     bool
+		cat        string
+	}{
+		{"latest", `{"device_health":{"latest_signal_strength":-50,"latest_signal_category":"Good"}}`, -50, true, "good"},
+		{"wifi", `{"device_health":{"wifi_signal_strength":-70,"wifi_signal_category":"poor"}}`, -70, true, "poor"},
+		{"both prefer latest", `{"device_health":{"latest_signal_strength":-50,"wifi_signal_strength":-70,"latest_signal_category":"fair","wifi_signal_category":"poor"}}`, -50, true, "fair"},
+		{"category number", `{"device_health":{"latest_signal_strength":-55,"latest_signal_category":3}}`, -55, true, ""},
+		{"category object", `{"device_health":{"wifi_signal_strength":-60,"latest_signal_category":{"a":1}}}`, -60, true, ""},
+		{"object falls back to alt", `{"device_health":{"latest_signal_category":{"a":1},"wifi_signal_category":"good"}}`, 0, false, "good"},
+	} {
+		ds := &devState{dev: ringDevice{ID: 555, Class: classIntercom}}
+		e := newEnv(t)
+		e.f.healthBody = tc.body
+		e.signInAndAdd(t)
+		e.runner(t).health(e.ctx, ds)
+		if tc.hasDBm != (ds.wifi != nil) || (ds.wifi != nil && *ds.wifi != tc.dbm) {
+			t.Errorf("%s: dBm %v", tc.name, ds.wifi)
+		}
+		got := ""
+		if ds.wifiCat != nil {
+			got = *ds.wifiCat
+		}
+		if got != tc.cat {
+			t.Errorf("%s: category %q", tc.name, got)
+		}
 	}
 }
