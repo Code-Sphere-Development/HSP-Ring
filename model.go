@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -52,7 +53,23 @@ type ringDevice struct {
 	// Subscribed says whether the account already gets ding events of the
 	// device (intercom only; nil: Ring does not say).
 	Subscribed *bool
+
+	// Intercom settings: nil when Ring does not report the field (no
+	// capability is created then).
+	DoorbellVolume *int     // settings.doorbell_volume, 0-8
+	MicVolume      *int     // settings.mic_volume, 0-11
+	VoiceVolume    *int     // settings.voice_volume, 0-11
+	UnlockSeconds  *float64 // settings.intercom_settings.config (JSON string) -> analog.unlock_duration
+	ShowRecordings *bool    // features.show_recordings: the Ring subscription
+	WiFiCategory   *string  // health endpoint: latest_signal_category
 }
+
+// Ranges of the intercom volumes (Ring apps / python-ring-doorbell, ring-client-api).
+const (
+	maxDoorbellVolume = 8
+	maxMicVolume      = 11
+	maxVoiceVolume    = 11
+)
 
 // rawDevice is the JSON of one entry of ring_devices.
 type rawDevice struct {
@@ -68,6 +85,80 @@ type rawDevice struct {
 	Alerts     struct {
 		Connection string `json:"connection"`
 	} `json:"alerts"`
+	// Kept raw: an odd "settings" or "features" must not hide the device.
+	Settings json.RawMessage `json:"settings"`
+	Features json.RawMessage `json:"features"`
+}
+
+// intOf reads a whole number in [0, max]; ok is false for anything else.
+func intOf(raw json.RawMessage, max int) (int, bool) {
+	f, ok := numberOf(raw)
+	if !ok || f != math.Trunc(f) || f < 0 || f > float64(max) {
+		return 0, false
+	}
+	return int(f), true
+}
+
+// unlockSeconds reads analog.unlock_duration from intercom_settings.config,
+// which Ring sends as a JSON string (an object is accepted as well). Anything
+// else, a broken string included, yields ok = false.
+func unlockSeconds(config json.RawMessage) (float64, bool) {
+	config = bytes.TrimSpace(config)
+	if len(config) == 0 {
+		return 0, false
+	}
+	if config[0] == '"' {
+		var str string
+		if json.Unmarshal(config, &str) != nil {
+			return 0, false
+		}
+		config = []byte(str)
+	}
+	var c struct {
+		Analog struct {
+			Unlock json.RawMessage `json:"unlock_duration"`
+		} `json:"analog"`
+	}
+	if json.Unmarshal(config, &c) != nil {
+		return 0, false
+	}
+	f, ok := numberOf(c.Analog.Unlock)
+	if !ok || f < 0 || f > 3600 {
+		return 0, false
+	}
+	return f, true
+}
+
+// readIntercomSettings fills the intercom fields of d from the raw entry.
+func readIntercomSettings(d *ringDevice, r rawDevice) {
+	var st struct {
+		DoorbellVolume json.RawMessage `json:"doorbell_volume"`
+		MicVolume      json.RawMessage `json:"mic_volume"`
+		VoiceVolume    json.RawMessage `json:"voice_volume"`
+		Intercom       struct {
+			Config json.RawMessage `json:"config"`
+		} `json:"intercom_settings"`
+	}
+	if json.Unmarshal(r.Settings, &st) == nil {
+		if v, ok := intOf(st.DoorbellVolume, maxDoorbellVolume); ok {
+			d.DoorbellVolume = &v
+		}
+		if v, ok := intOf(st.MicVolume, maxMicVolume); ok {
+			d.MicVolume = &v
+		}
+		if v, ok := intOf(st.VoiceVolume, maxVoiceVolume); ok {
+			d.VoiceVolume = &v
+		}
+		if v, ok := unlockSeconds(st.Intercom.Config); ok {
+			d.UnlockSeconds = &v
+		}
+	}
+	var ft struct {
+		ShowRecordings *bool `json:"show_recordings"`
+	}
+	if json.Unmarshal(r.Features, &ft) == nil {
+		d.ShowRecordings = ft.ShowRecordings
+	}
 }
 
 // numberOf reads a JSON number or a numeric string; ok is false for null,
@@ -131,6 +222,7 @@ func parseDevices(body map[string]json.RawMessage) []ringDevice {
 				Serial: cleanText(r.DeviceID, 40), Firmware: cleanText(r.Firmware, 40)}
 			if class == classIntercom {
 				d.Subscribed = r.Subscribed
+				readIntercomSettings(&d, r)
 			}
 			if d.Name == "" {
 				d.Name = "Ring " + strconv.FormatInt(id, 10)
@@ -184,7 +276,18 @@ const (
 	keyUnlock   = "unlock"
 	keyLastDing = "last_ding"
 	keyFirmware = "firmware"
+
+	keyDoorbellVolume = "doorbell_volume"
+	keyMicVolume      = "mic_volume"
+	keyVoiceVolume    = "voice_volume"
+	keyUnlockDuration = "unlock_duration"
+	keyWiFiCategory   = "wifi_category"
+	keySubscription   = "subscription"
 )
+
+// wifiCategories are the signal categories Ring is known to report; others
+// are shown raw.
+var wifiCategories = []string{"good", "fair", "poor"}
 
 func deviceExtID(id int64) string { return "ring-" + strconv.FormatInt(id, 10) }
 
@@ -227,41 +330,81 @@ func buildDevice(d ringDevice, locale string) pluginsdk.Device {
 	if d.Serial != "" {
 		dev.Identifiers = append(dev.Identifiers, pluginsdk.Identifier{Kind: "serial", Value: d.Serial})
 	}
-	add := func(key, name, typ, hint string, diag bool, attrs map[string]any) {
-		dev.Capabilities = append(dev.Capabilities, pluginsdk.Capability{ExternalID: capExtID(d.ID, key), Key: key, Name: name, Type: typ,
-			DisplayHint: hint, Diagnostic: diag, Attributes: attrs})
+	// Every capability belongs to a group (the boxes of the device page); the
+	// group texts follow the system language.
+	add := func(key, name, typ, hint string, diag bool, group string, attrs map[string]any, opts ...func(*pluginsdk.Capability)) {
+		a := map[string]any{"group": t(group)}
+		for k, v := range attrs {
+			a[k] = v
+		}
+		c := pluginsdk.Capability{ExternalID: capExtID(d.ID, key), Key: key, Name: name, Type: typ,
+			DisplayHint: hint, Diagnostic: diag, Attributes: a}
+		for _, o := range opts {
+			o(&c)
+		}
+		dev.Capabilities = append(dev.Capabilities, c)
 	}
-	add(keyOnline, t("online"), pluginsdk.TypeBinarySensor, "connectivity", false, nil)
+	confirms := func(c *pluginsdk.Capability) { c.ConfirmsState = true }
+	add(keyOnline, t("online"), pluginsdk.TypeBinarySensor, "connectivity", false, "group_status", nil)
 	if d.Battery != nil {
-		add(keyBattery, t("battery"), pluginsdk.TypeSensor, "battery", false, map[string]any{"unit": "%", "state_class": "measurement"})
+		a := map[string]any{"unit": "%", "state_class": "measurement"}
+		if d.Class == classDoorbell || d.Class == classIntercom {
+			a["featured"] = true
+		}
+		add(keyBattery, t("battery"), pluginsdk.TypeSensor, "battery", false, "group_status", a)
 	}
-	add(keyWiFi, t("wifi"), pluginsdk.TypeSensor, "", true, map[string]any{"unit": "dBm", "state_class": "measurement"})
+	add(keyWiFi, t("wifi"), pluginsdk.TypeSensor, "", true, "group_diag", map[string]any{"unit": "dBm", "state_class": "measurement"})
 	switch d.Class {
 	case classDoorbell:
-		add(keyDing, t("ding"), pluginsdk.TypeEvent, "", false, map[string]any{"events": []string{pluginsdk.EventPress}})
+		add(keyDing, t("ding"), pluginsdk.TypeEvent, "", false, "group_events", map[string]any{"events": []string{pluginsdk.EventPress}})
 		fallthrough
 	case classCamera:
-		add(keyMotion, t("motion"), pluginsdk.TypeEvent, "", false, map[string]any{"events": []string{eventMotion}})
-		add(keyCamera, t("camera"), pluginsdk.TypeCamera, "", false, nil)
+		add(keyMotion, t("motion"), pluginsdk.TypeEvent, "", false, "group_events", map[string]any{"events": []string{eventMotion}})
+		add(keyCamera, t("camera"), pluginsdk.TypeCamera, "", false, "group_camera", nil)
 		if d.Light != nil {
-			add(keyLight, t("light"), pluginsdk.TypeSwitch, "light", false, nil)
+			add(keyLight, t("light"), pluginsdk.TypeSwitch, "light", false, "group_actions", nil)
 		}
 		if d.Siren != nil {
-			add(keySiren, t("siren"), pluginsdk.TypeSwitch, "", false, nil)
+			add(keySiren, t("siren"), pluginsdk.TypeSwitch, "", false, "group_actions", nil)
 		}
 	case classChime:
-		add(keyPlay, t("play"), pluginsdk.TypeButton, "", false, nil)
+		add(keyPlay, t("play"), pluginsdk.TypeButton, "", false, "group_actions", nil)
 	case classIntercom:
 		// A momentary door release has no state to show (a lock would need
 		// locked/unlocked and an auto-relock the plugin cannot know), so it is
 		// a button, which the core offers with a confirmation-friendly name.
 		// security_relevant: the core asks for a confirmation before every
 		// press, as for locks (cores before v0.8.5 ignore the attribute).
-		add(keyUnlock, t("unlock"), pluginsdk.TypeButton, "", false, map[string]any{"security_relevant": true})
-		add(keyDing, t("ding_intercom"), pluginsdk.TypeEvent, "", false, map[string]any{"events": []string{pluginsdk.EventPress}})
-		add(keyLastDing, t("last_ding"), pluginsdk.TypeSensor, "timestamp", false, nil)
+		add(keyUnlock, t("unlock"), pluginsdk.TypeButton, "", false, "group_actions", map[string]any{"security_relevant": true})
+		add(keyDing, t("ding_intercom"), pluginsdk.TypeEvent, "", false, "group_events", map[string]any{"events": []string{pluginsdk.EventPress}})
+		add(keyLastDing, t("last_ding"), pluginsdk.TypeSensor, "timestamp", false, "group_status", map[string]any{"featured": true})
 		if d.Firmware != "" {
-			add(keyFirmware, t("firmware"), pluginsdk.TypeSensor, "", true, nil)
+			add(keyFirmware, t("firmware"), pluginsdk.TypeSensor, "", true, "group_diag", nil)
+		}
+		// Only what Ring reports: a missing field means no capability.
+		volume := func(key string, v *int, max int) {
+			if v != nil {
+				add(key, t(key), pluginsdk.TypeNumber, "", false, "group_settings",
+					map[string]any{"min": 0, "max": max, "step": 1}, confirms)
+			}
+		}
+		volume(keyDoorbellVolume, d.DoorbellVolume, maxDoorbellVolume)
+		volume(keyMicVolume, d.MicVolume, maxMicVolume)
+		volume(keyVoiceVolume, d.VoiceVolume, maxVoiceVolume)
+		if d.UnlockSeconds != nil {
+			add(keyUnlockDuration, t("unlock_duration"), pluginsdk.TypeSensor, "", false, "group_status",
+				map[string]any{"unit": "s", "report_on_change": true})
+		}
+		if d.WiFiCategory != nil {
+			labels := map[string]any{}
+			for _, c := range wifiCategories {
+				labels[c] = t("wifi_" + c)
+			}
+			add(keyWiFiCategory, t("wifi_category"), pluginsdk.TypeSensor, "", true, "group_diag",
+				map[string]any{"value_labels": labels, "report_on_change": true})
+		}
+		if d.ShowRecordings != nil {
+			add(keySubscription, t("subscription"), pluginsdk.TypeBinarySensor, "", true, "group_diag", nil)
 		}
 	}
 	return dev

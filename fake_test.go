@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +22,11 @@ const (
 )
 
 var jpegBytes = []byte{0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 'J', 'F', 'I', 'F', 0xFF, 0xD9}
+
+// fakeWrite is one settings write the fake received.
+type fakeWrite struct {
+	Method, Path, ContentType, Body string
+}
 
 // fakeRing is a loopback stand-in for the Ring OAuth and REST endpoints.
 type fakeRing struct {
@@ -49,7 +55,11 @@ type fakeRing struct {
 	rpcStatus   int             // status for device_rpc (0: normal)
 	rpcBodies   []map[string]any
 	rpcAuth     []string
-	rpcFailOnce int // answer the next n device_rpc calls with 401 although the token is valid
+	healthBody  string           // raw health answer for every device (overrides wifi/wifiCat)
+	wifiCat     map[int64]string // latest_signal_category of the health answer
+	writes      []fakeWrite      // settings writes
+	writeStatus int              // status for settings writes (0: normal)
+	rpcFailOnce int              // answer the next n device_rpc calls with 401 although the token is valid
 }
 
 func newFakeRing(t *testing.T) *fakeRing {
@@ -143,6 +153,20 @@ func (f *fakeRing) serve(w http.ResponseWriter, r *http.Request) {
 		f.reply(w, 200, map[string]any{"result": map[string]any{}})
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/devices/v1/devices/") && strings.HasSuffix(r.URL.Path, "/settings") ||
+		r.Method == http.MethodPut && strings.Count(r.URL.Path, "/") == 3 && strings.HasPrefix(r.URL.Path, "/clients_api/doorbots/") {
+		if strings.HasPrefix(r.URL.Path, "/clients_api/") && r.URL.Query().Get("api_version") != apiVersion {
+			f.t.Errorf("%s: api_version missing", r.URL.Path)
+		}
+		b, _ := io.ReadAll(r.Body)
+		f.writes = append(f.writes, fakeWrite{r.Method, r.URL.Path, r.Header.Get("Content-Type"), string(b)})
+		if f.writeStatus != 0 {
+			f.reply(w, f.writeStatus, map[string]any{"error": "x"})
+			return
+		}
+		f.reply(w, 200, map[string]any{})
+		return
+	}
 	if r.URL.Query().Get("api_version") != apiVersion {
 		f.t.Errorf("%s: api_version missing", r.URL.Path)
 	}
@@ -167,8 +191,22 @@ func (f *fakeRing) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(p, "/health"):
 		var id int64
 		_, _ = fmt.Sscanf(p[strings.LastIndex(p[:len(p)-7], "/")+1:], "%d", &id)
-		if v, ok := f.wifi[id]; ok {
-			f.reply(w, 200, map[string]any{"device_health": map[string]any{"wifi_signal_strength": v}})
+		if f.healthBody != "" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(f.healthBody))
+			return
+		}
+		h := map[string]any{}
+		v, ok := f.wifi[id]
+		if ok {
+			h["wifi_signal_strength"] = v
+		}
+		c, okc := f.wifiCat[id]
+		if okc {
+			h["latest_signal_category"] = c
+		}
+		if ok || okc {
+			f.reply(w, 200, map[string]any{"device_health": h})
 			return
 		}
 		f.reply(w, 404, map[string]any{})

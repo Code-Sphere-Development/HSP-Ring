@@ -26,6 +26,15 @@ Je Gerät aus dem Konto legt das Plugin ein HomeSphere-Gerät an:
 | **Es hat geklingelt** | Ereignis (`press`), als Automations-Auslöser nutzbar | Intercom |
 | **Letztes Klingeln** | Sensor (Zeitstempel) | Intercom |
 | **Firmware** | Sensor, Diagnose (standardmäßig deaktiviert) | Intercom |
+| **Klingel-Lautstärke** | Regler 0–8 (schreibbar) | Intercom, wenn Ring `settings.doorbell_volume` liefert |
+| **Mikrofon-Lautstärke** | Regler 0–11 (schreibbar) | Intercom, wenn Ring `settings.mic_volume` liefert |
+| **Sprach-Lautstärke** | Regler 0–11 (schreibbar) | Intercom, wenn Ring `settings.voice_volume` liefert |
+| **Öffnungsdauer** | Sensor (s), nur lesen | Intercom, aus `settings.intercom_settings.config` (`analog.unlock_duration`) |
+| **WLAN-Qualität** | Sensor (gut/mittel/schlecht), Diagnose (standardmäßig deaktiviert) | Intercom, aus dem Health-Endpunkt (`latest_signal_category` oder `wifi_signal_category`) |
+| **Ring-Abo** | Binärsensor, Diagnose (standardmäßig deaktiviert) | Intercom, aus `features.show_recordings` |
+
+Eine Fähigkeit entsteht nur, wenn Ring das Feld wirklich liefert; fehlt es, gibt es sie nicht. Alle Fähigkeiten tragen eine **Gruppe** für die
+Geräteseite (Status, Ereignisse, Aktionen, Kamera, Einstellungen, Diagnose); hervorgehoben werden „Letztes Klingeln“ und die Batterie.
 
 Die Namen folgen der Systemsprache (de/en). Ereignisse kommen durch Abfrage der aktiven „Dings“ (alle 5 s, einstellbar 3–60 s);
 Gerätezustand, Akku und Online-Status alle 60 s (30–3600 s), das WLAN-Signal alle 5 Minuten.
@@ -48,7 +57,15 @@ unter „other“) wird mit den anderen Geräten über „Gerät hinzufügen“ 
   älter als 10 Minuten sind) lösen kein Ereignis aus; sie setzen nur „Letztes Klingeln“. Zusätzlich meldet das Plugin das Konto einmalig für
   die Klingel-Ereignisse des Geräts an (`POST …/doorbots/<id>/subscribe`), falls es dort nicht schon angemeldet ist – wie die Referenz.
 - **Batterie/Online/Firmware** kommen aus der Geräteliste (`battery_life`, `alerts.connection`, `firmware_version`). Die Intercom hängt meist an
-  der Anlage; ohne `battery_life` gibt es keinen Batteriesensor. Lautstärken sind nicht abgebildet.
+  der Anlage; ohne `battery_life` gibt es keinen Batteriesensor.
+- **Lautstärken** werden bei Ring geschrieben: die Klingel-Lautstärke als Formular-Parameter
+  (`PUT …/clients_api/doorbots/<id>`, `doorbot[settings][doorbell_volume]=<0–8>`), Mikrofon- und Sprach-Lautstärke als JSON
+  (`PATCH …/devices/v1/devices/<id>/settings`, `{"volume_settings":{"mic_volume":<0–11>}}`, ebenso `voice_volume`). Werte außerhalb des
+  Bereichs oder keine ganze Zahl lehnt das Plugin mit `invalid_args` ab, ohne Ring zu fragen. Nach dem Schreiben meldet es den geschriebenen Wert
+  und liest das Gerät sofort neu: hat Ring den Wert ignoriert, steht gleich wieder der echte Wert da.
+- **Öffnungsdauer** liest das Plugin nur; Ring liefert die Konfiguration als JSON-Text, ein kaputter Text ergibt keine Fähigkeit.
+- **Tür wurde geöffnet** gibt es erst mit dem Push-Kanal (FCM), den das Plugin noch nicht hat; bis dahin meldet die Intercom nur Klingeln aus dem Verlauf.
+- **Kein Gegensprechen:** Audio zur Intercom (Sprechen und Hören) ist nicht möglich; auch `ring-client-api` kann für Intercoms kein Audio.
 
 **Nichts davon ist gegen eine echte Intercom geprüft.** Angenommen nach `ring-client-api` (MIT, `ring-intercom.ts`): Gerätetyp, RPC-Pfad und
 -Body, Subscribe-Aufruf. Reine Annahme (nicht aus der Referenz): dass der Verlaufs-Endpunkt `doorbots/<id>/history` für Intercoms Klingeln

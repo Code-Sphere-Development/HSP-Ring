@@ -144,7 +144,7 @@ func (h *handler) Command(ctx context.Context, extCapID, name string, args map[s
 	if r == nil {
 		return pluginsdk.Errorf("unknown_capability", "no such capability")
 	}
-	return r.command(ctx, id, key, name)
+	return r.command(ctx, id, key, name, args)
 }
 
 func (h *handler) Snapshot(ctx context.Context, extCapID string) ([]byte, string, error) {
