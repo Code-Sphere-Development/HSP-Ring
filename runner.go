@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
+	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +35,7 @@ type devState struct {
 	reported bool
 	gone     bool
 	wifi     *float64
+	wifiCat  *string // signal category of the health endpoint (intercom)
 	healthAt time.Time
 	caps     []string // capability keys of the last report
 
@@ -175,17 +179,23 @@ func (r *runner) healthPath(d ringDevice) string {
 func (r *runner) health(ctx context.Context, ds *devState) {
 	var h struct {
 		Health struct {
-			WiFi *float64 `json:"wifi_signal_strength"`
+			WiFi     *float64 `json:"wifi_signal_strength"`
+			Category string   `json:"latest_signal_category"` // as in python-ring-doorbell / ring-client-api
 		} `json:"device_health"`
 	}
 	r.mu.Lock()
 	ds.healthAt = time.Now()
 	path := r.healthPath(ds.dev)
 	r.mu.Unlock()
-	if err := r.ses.call(ctx, "GET", path, nil, &h); err == nil && h.Health.WiFi != nil {
-		v := *h.Health.WiFi
+	if err := r.ses.call(ctx, "GET", path, nil, &h); err == nil {
 		r.mu.Lock()
-		ds.wifi = &v
+		if h.Health.WiFi != nil {
+			v := *h.Health.WiFi
+			ds.wifi = &v
+		}
+		if c := strings.ToLower(cleanText(h.Health.Category, 20)); c != "" {
+			ds.wifiCat = &c
+		}
 		r.mu.Unlock()
 	}
 }
@@ -241,6 +251,7 @@ func (r *runner) round(ctx context.Context) {
 		r.mu.Lock()
 		ds.gone = false
 		d.WiFi = ds.wifi
+		d.WiFiCategory = ds.wifiCat
 		ds.dev = d
 		r.mu.Unlock()
 		dev := buildDevice(d, r.locale)
@@ -302,6 +313,20 @@ func (r *runner) report(d ringDevice) {
 	if d.Class == classIntercom {
 		if d.Firmware != "" {
 			r.state(d, keyFirmware, map[string]any{"value": d.Firmware})
+		}
+		for key, v := range map[string]*int{keyDoorbellVolume: d.DoorbellVolume, keyMicVolume: d.MicVolume, keyVoiceVolume: d.VoiceVolume} {
+			if v != nil {
+				r.state(d, key, map[string]any{"value": *v})
+			}
+		}
+		if d.UnlockSeconds != nil {
+			r.state(d, keyUnlockDuration, map[string]any{"value": *d.UnlockSeconds})
+		}
+		if d.WiFiCategory != nil {
+			r.state(d, keyWiFiCategory, map[string]any{"value": *d.WiFiCategory})
+		}
+		if d.ShowRecordings != nil {
+			r.state(d, keySubscription, map[string]any{"on": *d.ShowRecordings})
 		}
 		r.mu.Lock()
 		at := r.lastDing[d.ID]
@@ -564,13 +589,24 @@ func (r *runner) deviceOf(id int64) (ringDevice, bool) {
 func idStr(id int64) string { return strconv.FormatInt(id, 10) }
 
 // command carries out a command of a capability.
-func (r *runner) command(ctx context.Context, id int64, key, name string) error {
+func (r *runner) command(ctx context.Context, id int64, key, name string, args map[string]any) error {
 	d, ok := r.deviceOf(id)
 	if !ok || !r.has(id, key) {
 		return pluginsdk.Errorf("unknown_capability", "no such capability")
 	}
 	var err error
+	written := -1 // the volume that was written (confirmed below)
 	switch key {
+	case keyDoorbellVolume, keyMicVolume, keyVoiceVolume:
+		if name != "set_value" {
+			return pluginsdk.Errorf("unsupported_command", "command %q is not supported", name)
+		}
+		n, err2 := volumeArg(key, args)
+		if err2 != nil {
+			return err2
+		}
+		written = n
+		err = r.setVolume(ctx, d, key, n)
 	case keyLight, keySiren:
 		on, err2 := wantOn(name, currentOn(d, key))
 		if err2 != nil {
@@ -603,7 +639,63 @@ func (r *runner) command(ctx context.Context, id int64, key, name string) error 
 		}
 	}
 	r.round(ctx)
+	if written >= 0 {
+		// Ring may still answer with the old value right after the write;
+		// the written value is what the core waits for. The next poll
+		// corrects it if Ring did not take it.
+		r.state(d, key, map[string]any{"value": written})
+	}
 	return nil
+}
+
+// volumeMax is the upper limit of a volume capability.
+func volumeMax(key string) int {
+	switch key {
+	case keyDoorbellVolume:
+		return maxDoorbellVolume
+	case keyMicVolume:
+		return maxMicVolume
+	}
+	return maxVoiceVolume
+}
+
+// volumeArg reads the whole number "value" of set_value and checks the range
+// of the capability.
+func volumeArg(key string, args map[string]any) (int, error) {
+	max := volumeMax(key)
+	var f float64
+	switch v := args["value"].(type) {
+	case float64:
+		f = v
+	case int:
+		f = float64(v)
+	case int64:
+		f = float64(v)
+	case json.Number:
+		var err error
+		if f, err = v.Float64(); err != nil {
+			return 0, pluginsdk.Errorf("invalid_args", "value must be a number")
+		}
+	default:
+		return 0, pluginsdk.Errorf("invalid_args", "value must be a number")
+	}
+	if math.IsNaN(f) || f != math.Trunc(f) || f < 0 || f > float64(max) {
+		return 0, pluginsdk.Errorf("invalid_args", "value must be a whole number from 0 to %d", max)
+	}
+	return int(f), nil
+}
+
+// setVolume writes a volume. The doorbell volume goes to the doorbot
+// settings as a form parameter; microphone and voice volume are JSON
+// patches of the device settings API.
+func (r *runner) setVolume(ctx context.Context, d ringDevice, key string, n int) error {
+	switch key {
+	case keyDoorbellVolume:
+		return r.ses.call(ctx, "PUT", "/doorbots/"+idStr(d.ID),
+			url.Values{"doorbot[settings][doorbell_volume]": {strconv.Itoa(n)}}, nil)
+	}
+	return r.ses.deviceSettings(ctx, "PATCH", "/devices/"+idStr(d.ID)+"/settings",
+		map[string]any{"volume_settings": map[string]int{key: n}})
 }
 
 func currentOn(d ringDevice, key string) bool {
