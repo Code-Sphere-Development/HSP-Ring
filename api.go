@@ -92,12 +92,19 @@ func (a *ringAPI) send(ctx context.Context, method, rawURL string, hdr map[strin
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	var rd io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
+	contentType := ""
+	switch b := body.(type) {
+	case nil:
+	case url.Values: // form parameters, as the settings endpoint of the doorbots expects
+		rd = strings.NewReader(b.Encode())
+		contentType = "application/x-www-form-urlencoded"
+	default:
+		enc, err := json.Marshal(body)
 		if err != nil {
 			return nil, 0, err
 		}
-		rd = bytes.NewReader(b)
+		rd = bytes.NewReader(enc)
+		contentType = "application/json"
 	}
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
 	if err != nil {
@@ -105,8 +112,8 @@ func (a *ringAPI) send(ctx context.Context, method, rawURL string, hdr map[strin
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("hardware_id", a.hardware)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	for k, v := range hdr {
 		req.Header.Set(k, v)
@@ -291,6 +298,14 @@ func (s *session) do(ctx context.Context, method, path string, body any, limit i
 // intercom. The answer is not interpreted: only the status counts.
 func (s *session) command(ctx context.Context, method, path string, body any) error {
 	_, _, err := s.doURL(ctx, method, s.api.apiURL+"/commands/v1"+path, body, maxJSONBody, "application/json")
+	return err
+}
+
+// deviceSettings sends a JSON body to the device settings API (path below
+// /devices/v1), which the apps use for the microphone and voice volume of an
+// intercom. The answer is not interpreted: only the status counts.
+func (s *session) deviceSettings(ctx context.Context, method, path string, body any) error {
+	_, _, err := s.doURL(ctx, method, s.api.apiURL+"/devices/v1"+path, body, maxJSONBody, "application/json")
 	return err
 }
 
